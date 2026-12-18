@@ -170,6 +170,8 @@ final class Updater: ObservableObject {
             try p.run()
             p.waitUntilExit()
             NSApp.terminate(nil)
+            // Belt and braces: the swap script waits for this process to exit.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { exit(0) }
         } catch {
             status = .failed(error.localizedDescription)
         }

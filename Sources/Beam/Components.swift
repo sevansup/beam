@@ -34,6 +34,7 @@ struct ModeGlyph: View {
     var mainIsBuiltin: Bool = false
     var highlighted: Bool = false
     var scale: CGFloat = 1
+    var externalCount: Int = 1
 
     private var extOn: Bool { mode != .macOnly }
     private var macOn: Bool { mode != .externalOnly }
@@ -48,7 +49,13 @@ struct ModeGlyph: View {
 
     var body: some View {
         VStack(spacing: 5 * scale) {
-            screen(on: extOn, main: extMain, w: 92, h: 24, radius: 4)
+            HStack(spacing: 4 * scale) {
+                let n = max(1, min(externalCount, 3))
+                ForEach(0..<n, id: \.self) { i in
+                    screen(on: extOn, main: extMain && i == 0, w: (92 - CGFloat(n - 1) * 4) / CGFloat(n),
+                           h: n == 1 ? 24 : 26, radius: n == 1 ? 4 : 3)
+                }
+            }
             VStack(spacing: 0) {
                 screen(on: macOn, main: macMain, w: 38, h: 24, radius: 3)
                 UnevenRoundedRectangle(bottomLeadingRadius: 2 * scale, bottomTrailingRadius: 2 * scale)
@@ -108,7 +115,8 @@ struct ModeCard: View {
                     ModeGlyph(mode: mode,
                               mainIsBuiltin: mode == .extend ? state.extendMain == .builtin : false,
                               highlighted: selected || hovering,
-                              scale: compact ? 0.95 : 1.15)
+                              scale: compact ? 0.95 : 1.15,
+                              externalCount: state.externals.count)
                         .opacity(working ? 0.35 : 1)
                     if working { ProgressView().controlSize(.small) }
                 }

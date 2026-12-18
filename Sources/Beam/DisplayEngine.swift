@@ -17,6 +17,7 @@ struct DisplaySnapshot: Equatable {
     var externalActive = false
     var mirrored = false
     var mainIsBuiltin = true
+    var mainID: CGDirectDisplayID = 0
 
     var externalID: CGDirectDisplayID? { externalIDs.first }
     var hasExternal: Bool { !externalIDs.isEmpty }
@@ -83,7 +84,7 @@ final class DisplayEngine {
         set { defaults.set(newValue.map { Int($0) }, forKey: "beam.knownBuiltin") }
     }
 
-    private func key(_ id: CGDirectDisplayID) -> String {
+    func key(_ id: CGDirectDisplayID) -> String {
         "\(CGDisplayVendorNumber(id))-\(CGDisplayModelNumber(id))-\(CGDisplaySerialNumber(id))"
     }
 
@@ -136,31 +137,38 @@ final class DisplayEngine {
         if let b = builtin, s.builtinActive, s.externalActive {
             s.mirrored = CGDisplayIsInMirrorSet(b) != 0 || externals.contains { CGDisplayIsInMirrorSet($0) != 0 }
         }
-        s.mainIsBuiltin = CGMainDisplayID() == builtin
+        s.mainID = CGMainDisplayID()
+        s.mainIsBuiltin = s.mainID == builtin
         return s
     }
 
     // MARK: Apply
 
-    func apply(_ mode: DisplayMode, extendMain: MainDisplay, macOnlyUsesMirror: Bool,
+    func apply(_ mode: DisplayMode, extendMain: MainDisplay, primaryExternal: String? = nil, macOnlyUsesMirror: Bool,
                completion: @escaping (Result<ApplyOutcome, Error>) -> Void) {
         queue.async {
             self.isApplying = true
-            let result = Result { try self.perform(mode, extendMain: extendMain, macOnlyUsesMirror: macOnlyUsesMirror) }
+            let result = Result { try self.perform(mode, extendMain: extendMain, primaryExternal: primaryExternal,
+                                                   macOnlyUsesMirror: macOnlyUsesMirror) }
             self.isApplying = false
             DispatchQueue.main.async { completion(result) }
         }
     }
 
     /// Synchronous variant (CLI).
-    func applySync(_ mode: DisplayMode, extendMain: MainDisplay, macOnlyUsesMirror: Bool) throws -> ApplyOutcome {
-        try queue.sync { try perform(mode, extendMain: extendMain, macOnlyUsesMirror: macOnlyUsesMirror) }
+    func applySync(_ mode: DisplayMode, extendMain: MainDisplay, primaryExternal: String? = nil,
+                   macOnlyUsesMirror: Bool) throws -> ApplyOutcome {
+        try queue.sync { try perform(mode, extendMain: extendMain, primaryExternal: primaryExternal,
+                                     macOnlyUsesMirror: macOnlyUsesMirror) }
     }
 
-    private func perform(_ mode: DisplayMode, extendMain: MainDisplay, macOnlyUsesMirror: Bool) throws -> ApplyOutcome {
+    private func perform(_ mode: DisplayMode, extendMain: MainDisplay, primaryExternal: String?,
+                         macOnlyUsesMirror: Bool) throws -> ApplyOutcome {
         rememberLayoutIfExtended()
         let snap = snapshot()
-        guard let ext = snap.externalID else { throw DisplayError.noExternal }
+        guard let first = snap.externalID else { throw DisplayError.noExternal }
+        // With several external displays, the "primary" one is the one that becomes main.
+        let ext = snap.externalIDs.first { key($0) == primaryExternal } ?? first
         guard let b = snap.builtinID else { throw DisplayError.noBuiltin }
         let all = [b] + snap.externalIDs
 
@@ -169,7 +177,7 @@ final class DisplayEngine {
             try ensureEnabled(all)
             try unmirror(all)
             restoreModes(all)
-            try arrange(builtin: b, external: ext, main: extendMain)
+            try arrange(builtin: b, externals: snap.externalIDs, primary: ext, main: extendMain)
             return .done
 
         case .mirror:
@@ -199,7 +207,7 @@ final class DisplayEngine {
             try ensureEnabled(snap.externalIDs)
             try unmirror(all)
             restoreModes(snap.externalIDs)
-            try arrange(builtin: b, external: ext, main: .external)
+            try arrange(builtin: b, externals: snap.externalIDs, primary: ext, main: .external)
             try setEnabled([b], false)
             return .done
         }
@@ -278,17 +286,37 @@ final class DisplayEngine {
         }
     }
 
-    private func arrange(builtin b: CGDirectDisplayID, external e: CGDirectDisplayID, main: MainDisplay) throws {
-        let eb = CGDisplayBounds(e), bb = CGDisplayBounds(b)
-        let rel = savedOffset(for: e) ?? CGPoint(x: ((eb.width - bb.width) / 2).rounded(), y: eb.height)
-        let (ePos, bPos): (CGPoint, CGPoint) = main == .external
-            ? (.zero, rel)
-            : (CGPoint(x: -rel.x, y: -rel.y), .zero)
-        try transaction { cfg in
-            try check(CGConfigureDisplayOrigin(cfg, e, Int32(ePos.x), Int32(ePos.y)), "Arrange displays")
-            try check(CGConfigureDisplayOrigin(cfg, b, Int32(bPos.x), Int32(bPos.y)), "Arrange displays")
+    /// Restores the saved arrangement for this exact set of displays (or a sensible default),
+    /// shifted so the chosen main display sits at (0,0) — which is what makes it "main" in macOS.
+    private func arrange(builtin b: CGDirectDisplayID, externals: [CGDirectDisplayID],
+                         primary e: CGDirectDisplayID, main: MainDisplay) throws {
+        let all = [b] + externals
+        var pos: [CGDirectDisplayID: CGPoint] = [:]
+        if let saved = savedLayout(for: all) {
+            pos = saved
+        } else {
+            // Default: externals in a row left→right (primary first), MacBook centered under the primary.
+            let eb = CGDisplayBounds(e), bb = CGDisplayBounds(b)
+            if let legacy = savedOffset(for: e) {
+                pos[b] = legacy
+            } else {
+                pos[b] = CGPoint(x: ((eb.width - bb.width) / 2).rounded(), y: eb.height)
+            }
+            pos[e] = .zero
+            var x = eb.width
+            for id in externals where id != e {
+                pos[id] = CGPoint(x: x, y: 0)
+                x += CGDisplayBounds(id).width
+            }
         }
         let wantMain = main == .external ? e : b
+        let origin = pos[wantMain] ?? .zero
+        try transaction { cfg in
+            for id in all {
+                let p = pos[id] ?? .zero
+                try check(CGConfigureDisplayOrigin(cfg, id, Int32(p.x - origin.x), Int32(p.y - origin.y)), "Arrange displays")
+            }
+        }
         wait(4) { CGMainDisplayID() == wantMain }
     }
 
@@ -298,10 +326,28 @@ final class DisplayEngine {
     /// resolution) so "Extend" always restores *your* arrangement.
     func rememberLayoutIfExtended() {
         let s = snapshot()
-        guard s.mode == .extend, let b = s.builtinID, let e = s.externalID else { return }
-        let eb = CGDisplayBounds(e), bb = CGDisplayBounds(b)
-        defaults.set([bb.origin.x - eb.origin.x, bb.origin.y - eb.origin.y], forKey: "beam.offset.\(key(e))")
-        for id in [b] + s.externalIDs { saveMode(id) }
+        guard s.mode == .extend, let b = s.builtinID else { return }
+        let all = [b] + s.externalIDs
+        guard all.allSatisfy({ isActive($0) }) else { return }
+        var layout: [String: [Double]] = [:]
+        for id in all {
+            let o = CGDisplayBounds(id).origin
+            layout[key(id)] = [o.x, o.y]
+            saveMode(id)
+        }
+        defaults.set(layout, forKey: "beam.layout.\(layoutKey(all))")
+    }
+
+    private func layoutKey(_ ids: [CGDirectDisplayID]) -> String { ids.map(key).sorted().joined(separator: "|") }
+
+    private func savedLayout(for ids: [CGDirectDisplayID]) -> [CGDirectDisplayID: CGPoint]? {
+        guard let raw = defaults.dictionary(forKey: "beam.layout.\(layoutKey(ids))") as? [String: [Double]] else { return nil }
+        var out: [CGDirectDisplayID: CGPoint] = [:]
+        for id in ids {
+            guard let p = raw[key(id)], p.count == 2 else { return nil }
+            out[id] = CGPoint(x: p[0], y: p[1])
+        }
+        return out
     }
 
     private func savedOffset(for e: CGDirectDisplayID) -> CGPoint? {
@@ -331,7 +377,7 @@ final class DisplayEngine {
 
     // MARK: Safety net
 
-    /// If every screen ends up dark (e.g. "Odyssey only" and the Odyssey drops off
+    /// If every screen ends up dark (e.g. "External only" and the monitor drops off
     /// because you switched its input), bring the MacBook back.
     func ensureSomethingIsOn() {
         queue.async {

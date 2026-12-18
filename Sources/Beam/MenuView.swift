@@ -1,15 +1,10 @@
 import AppKit
 import SwiftUI
 
-final class MenuUI: ObservableObject {
-    @Published var recording = false
-    @Published var showSettings = false
-    var monitor: Any?
-}
-
 struct MenuView: View {
     @ObservedObject var state: AppState
-    @StateObject private var ui = MenuUI()
+    @ObservedObject var updater = Updater.shared
+    var openSettings: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
@@ -36,48 +31,51 @@ struct MenuView: View {
                     .transition(.opacity)
             }
 
-            Divider().padding(.top, 12).opacity(0.5)
-
-            VStack(spacing: 10) {
-                row("Main when extended") {
-                    Picker("", selection: Binding(get: { state.extendMain }, set: { state.setExtendMain($0) })) {
-                        Text(state.externalName).tag(MainDisplay.external)
-                        Text(state.builtinName).tag(MainDisplay.builtin)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 150)
-                }
-                row("Shortcut") { shortcutButton }
+            HStack {
+                Text("Shortcut").font(.system(size: 12)).foregroundStyle(.secondary)
+                Spacer()
+                KeyCaps(parts: state.shortcut.parts(pcNames: state.pcKeyNames))
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
 
-            if ui.showSettings { settings.transition(.opacity.combined(with: .move(edge: .top))) }
+            if case .available(let r) = updater.status {
+                Button { WindowManager.shared.showUpdate(r) } label: {
+                    HStack {
+                        Image(systemName: "arrow.down.circle.fill").foregroundStyle(Beam.accent)
+                        Text("Beam \(r.version) is available").font(.system(size: 12, weight: .medium))
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Beam.accent.opacity(0.1)))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+            }
 
             Divider().opacity(0.5)
-            footer
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+            HStack(spacing: 2) {
+                footerButton("gearshape", "Settings…", openSettings)
+                Spacer()
+                footerButton("power", "Quit") { NSApp.terminate(nil) }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
         }
         .frame(width: 344)
-        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: ui.showSettings)
         .animation(.easeInOut(duration: 0.2), value: state.toast)
-        .onDisappear(perform: stopRecording)
     }
-
-    // MARK: Pieces
 
     private var header: some View {
         HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Beam.gradient)
-                Image(systemName: "rays").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
-            }
-            .frame(width: 30, height: 30)
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable().frame(width: 32, height: 32)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Beam").font(.system(size: 14, weight: .semibold, design: .rounded))
-                Text(statusLine).font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(statusLine).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             Circle()
@@ -87,88 +85,17 @@ struct MenuView: View {
     }
 
     private var statusLine: String {
-        guard state.snapshot.hasExternal else { return "Only the MacBook is connected" }
+        guard state.snapshot.hasExternal else { return "No external display connected" }
         guard let m = state.currentMode else { return "No active display" }
+        let mainName: String = {
+            if state.snapshot.mainIsBuiltin { return state.builtinName }
+            return state.externals.first { $0.id == state.snapshot.mainID }?.name ?? "External"
+        }()
         switch m {
-        case .extend: return "Extended · \(state.snapshot.mainIsBuiltin ? state.builtinName : state.externalName) is main"
-        case .mirror: return "Duplicating to \(state.externalName)"
-        case .macOnly: return "\(state.externalName) is off"
-        case .externalOnly: return "\(state.builtinName) screen is off"
-        }
-    }
-
-    private func row<C: View>(_ label: String, @ViewBuilder _ content: () -> C) -> some View {
-        HStack {
-            Text(label).font(.system(size: 12))
-            Spacer()
-            content()
-        }
-    }
-
-    private var shortcutButton: some View {
-        Button {
-            ui.recording ? stopRecording() : startRecording()
-        } label: {
-            Group {
-                if ui.recording {
-                    Text("Type shortcut…")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(Beam.accent)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                } else {
-                    KeyCaps(parts: state.shortcut.parts(pcNames: state.pcKeyNames))
-                }
-            }
-            .overlay(alignment: .trailing) {
-                if !state.hotKeyOK && !ui.recording {
-                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).offset(x: 18)
-                        .help("That shortcut is taken by another app")
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .help("Click, then press a new shortcut")
-    }
-
-    private var settings: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Toggle(isOn: Binding(get: { state.launchAtLogin }, set: { state.setLaunchAtLogin($0) })) {
-                Text("Open at login").font(.system(size: 12))
-            }
-            Toggle(isOn: $state.pcKeyNames) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Show PC key names").font(.system(size: 12))
-                    Text("Ctrl ⇄ ⌘ swapped, Win = ⌃").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                }
-            }
-            Toggle(isOn: $state.macOnlyUsesMirror) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("“\(state.builtinName) only” mirrors instead").font(.system(size: 12))
-                    Text("Use if disconnecting the monitor misbehaves").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                }
-            }
-            HStack {
-                Text("Monitor name").font(.system(size: 12))
-                Spacer()
-                TextField("Auto", text: $state.externalNickname)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12))
-                    .frame(width: 130)
-            }
-        }
-        .toggleStyle(.switch)
-        .controlSize(.small)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 12)
-    }
-
-    private var footer: some View {
-        HStack(spacing: 2) {
-            footerButton(ui.showSettings ? "chevron.up" : "gearshape", ui.showSettings ? "Less" : "Settings") {
-                ui.showSettings.toggle()
-            }
-            Spacer()
-            footerButton("power", "Quit") { NSApp.terminate(nil) }
+        case .extend: return "Extended · \(mainName) is main"
+        case .mirror: return "Duplicating to \(state.externalLabel.lowercased())"
+        case .macOnly: return "\(state.externalLabel) off"
+        case .externalOnly: return "\(state.builtinName) screen off"
         }
     }
 
@@ -181,29 +108,5 @@ struct MenuView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    // MARK: Shortcut recording
-
-    private func startRecording() {
-        ui.recording = true
-        HotKeyCenter.shared.unregister()
-        ui.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
-            if e.keyCode == 53 { stopRecording(); return nil } // esc
-            let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
-            guard !mods.isEmpty || Shortcut.isFunctionKey(e.keyCode) else { NSSound.beep(); return nil }
-            state.shortcut = Shortcut(keyCode: UInt32(e.keyCode),
-                                      carbonModifiers: Shortcut.carbon(from: mods),
-                                      key: Shortcut.keyName(for: e))
-            stopRecording()
-            return nil
-        }
-    }
-
-    private func stopRecording() {
-        if let m = ui.monitor { NSEvent.removeMonitor(m) }
-        ui.monitor = nil
-        if ui.recording { state.hotKeyOK = HotKeyCenter.shared.register(state.shortcut) }
-        ui.recording = false
     }
 }

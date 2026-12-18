@@ -190,7 +190,7 @@ struct SwitcherView: View {
                         .font(.system(size: 13, weight: .semibold, design: .rounded))
                 }
                 Spacer()
-                Text(state.snapshot.hasExternal ? "\(state.builtinName) + \(state.externalName)" : "No external display")
+                Text(state.snapshot.hasExternal ? "\(state.builtinName) + " + state.externals.map(\.name).joined(separator: ", ") : "No external display")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }

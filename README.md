@@ -1,60 +1,89 @@
 # Beam
 
-**Win + P for your Mac.** A tiny menu-bar app that flips your display layout in one keystroke:
-MacBook only, Duplicate, Extend, or monitor only. Built for a MacBook + ultrawide (Samsung Odyssey G9) setup
-where you want to hand the big screen to another computer without unplugging anything.
+**Win + P for your Mac.** Switch your display layout in one keystroke: MacBook only, Duplicate, Extend, or
+External only. Works with any external display, including several at once. Hand your big monitor to another computer
+without unplugging anything.
 
 ![Switcher](docs/switcher-dark.png)
+
+## Install
+
+1. Download **`Beam-x.y.z.dmg`** from the [latest release](https://github.com/sevansup/beam/releases/latest).
+2. Open it and drag **Beam** into **Applications**.
+3. Open Beam. The first time, macOS will warn that it can't verify the developer, because Beam isn't notarized
+   by Apple. To allow it:
+   - Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Beam, *or*
+   - run this once in Terminal:
+     ```bash
+     xattr -dr com.apple.quarantine /Applications/Beam.app
+     ```
+
+Beam needs **no permissions**: no Accessibility, no Screen Recording. Requires macOS 13 or later on a Mac laptop.
 
 ## Use it
 
 | | |
 |---|---|
-| **Shortcut** | `⌃⌥P`. On a PC keyboard with Ctrl⇄Cmd swapped, that's **Win + Alt + P**. Change it in the menu. |
+| **Shortcut** | `⌃⌥P` by default. Change it in Settings. |
 | **Cycle** | Hold the modifiers and tap **P** again to step through modes. Let go to apply, like ⌘-Tab. |
-| **Keys in the switcher** | `←/→` move · `↩` apply · `1–4` jump straight to a mode · `esc` close |
-| **Menu bar** | Click the ▭ icon for the same four modes, plus settings. |
+| **In the switcher** | `←/→` move · `↩` apply · `1–4` jump straight to a mode · `esc` close |
+| **Menu bar / Dock** | Click the icon for the same four modes. Right-click the Dock icon for a quick menu. |
 
 ### The modes
 
-1. **MacBook only.** Turns the external display *off* (a soft disconnect, like unplugging it). Every window
-   comes back to the laptop and the MacBook becomes main. If macOS refuses the disconnect, Beam falls back to
-   Duplicate automatically. You can also force that fallback in Settings.
-2. **Duplicate.** The external mirrors the MacBook.
-3. **Extend.** Both screens, using *your* saved arrangement and resolutions. Pick which one is main
-   (Odyssey or MacBook) in the menu.
-4. **Monitor only.** Turns the laptop screen off.
+1. **MacBook only.** Turns the external display(s) *off* (a soft disconnect, like unplugging it). Every window
+   moves back to the laptop. If macOS won't allow the disconnect, Beam mirrors instead.
+2. **Duplicate.** External displays mirror the MacBook.
+3. **Extend.** All screens, restored to *your* saved arrangement and resolutions. Choose which display is main in
+   Settings → Displays.
+4. **External only.** Turns the laptop screen off.
 
-> Typical flow: **Win+Alt+P → 1** before you switch the Odyssey's input to your PC. **Win+Alt+P → 3** when you come back.
+> Sharing a monitor with a PC? Press **⌃⌥P → 1** before you switch the monitor's input, and **⌃⌥P → 3** when you
+> come back.
 
-Safety net: if every screen ever ends up off (for example, "Monitor only" and then the monitor drops out when you
-switch its input), Beam turns the MacBook display back on by itself. A disconnect only lasts for your login
-session: replugging or rebooting always brings the display back.
+### If a screen stays off
 
-![Menu](docs/menu-dark.png)
+- Beam watches for "every screen is off" and turns the MacBook display back on by itself.
+- Your shortcut keeps working even with no screen: press it, then **3** to Extend.
+- A Beam disconnect only lasts until you log out. Restarting, or unplugging and replugging the display, always
+  brings it back.
+
+## Settings
+
+![Settings](docs/settings-dark.png)
+
+- **Open at login**, **Show in menu bar**, and **Show in Dock**. Turn both of the last two off to run Beam silently
+  in the background. Open Beam again from Applications to get back to Settings.
+- **Shortcut** recorder, plus optional PC key names (for PC keyboards with Ctrl and ⌘ swapped).
+- **Displays**: which screen is main when extended, and whether "MacBook only" mirrors instead of disconnecting.
+- **Updates**: Beam checks GitHub for new releases. It shows the version and release notes, and updates itself
+  with one click.
 
 ## Automation
 
 ```bash
-open beam://mac-only        # also: mirror, extend, extend-mac, external-only, switch, menu
+open beam://mac-only     # also: mirror, extend, extend-mac, external-only, switch, settings
 /Applications/Beam.app/Contents/MacOS/Beam status
 /Applications/Beam.app/Contents/MacOS/Beam selftest   # cycles every mode, then restores your layout
 ```
 
 The `beam://` links work from Shortcuts, Raycast, Stream Deck, and similar tools.
 
-## Build
+## Build from source
 
-Needs macOS 13+ and the Swift toolchain (Command Line Tools is enough).
+Needs the Swift toolchain (Xcode Command Line Tools is enough).
 
 ```bash
-./scripts/build.sh            # → build/Beam.app
-./scripts/build.sh --install  # → /Applications/Beam.app, then launches it
+./scripts/build.sh --install   # build and install to /Applications
+./scripts/package.sh           # dist/Beam-x.y.z.dmg + .zip for a release
 ```
+
+To publish a release, bump `VERSION`, run `package.sh`, then create a GitHub release tagged `vX.Y.Z` with the
+`.dmg` and `.zip` attached. The built-in updater installs from the `.zip`.
 
 ## How it works
 
 Arrangement, mirroring and resolution use the public CoreGraphics display-configuration API. The soft disconnect
-uses the private `CGSConfigureDisplayEnabled` call, the same one BetterDisplay's "disconnect" uses. It's loaded
-at runtime, so if a future macOS removes it, Beam falls back to mirroring. The global hotkey uses Carbon
-`RegisterEventHotKey`, so **no Accessibility permission** is needed.
+uses the private `CGSConfigureDisplayEnabled` call, the same one BetterDisplay uses. It's loaded at runtime, so if
+macOS ever removes it, Beam falls back to mirroring. The global hotkey uses Carbon `RegisterEventHotKey`, which is
+why no Accessibility permission is needed.
